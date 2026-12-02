@@ -40,20 +40,31 @@ func NewAdminHandler(dbMgr *database.Manager, authorizer *auth.Authorizer, logge
 	}
 }
 
-// checkAdminPermission verifies the caller's role has can_execute on '*'. On
+// rbacAdminTable is a reserved table_name sentinel (never a real table) used
+// to gate RBAC administration separately from can_execute on '*' (raw SQL).
+// Mirrors Hardcharger's split between object-level privileges and system
+// privileges (CREATE USER/ROLE, etc.) -- see docs.hardcharger.gizmodata.com/
+// guides/access-control: a role with full query/execute rights on data does
+// not thereby gain the ability to manage keys, roles, or permissions.
+const rbacAdminTable = "__rbac_admin__"
+
+// checkAdminPermission verifies the caller's role has can_execute on
+// rbacAdminTable, via an exact match (CheckExactPermission) rather than
+// CheckPermission's normal '*' wildcard fallback -- a role granted
+// can_execute on '*' for raw SQL must not thereby pass this check. On
 // failure it writes the error response itself and returns ok=false.
 func (h *AdminHandler) checkAdminPermission(w http.ResponseWriter, r *http.Request) (role, requestID string, ok bool) {
 	requestID = auth.GetRequestIDFromContext(r.Context())
 	role = auth.GetRoleFromContext(r.Context())
 
-	allowed, err := h.authorizer.CheckPermission(role, "*", auth.OperationExecute)
+	allowed, err := h.authorizer.CheckExactPermission(role, rbacAdminTable, auth.OperationExecute)
 	if err != nil {
 		h.logger.Error("Failed to check execute permission", zap.Error(err), zap.String("request_id", requestID))
 		h.sendError(w, "Failed to check permission", http.StatusInternalServerError)
 		return role, requestID, false
 	}
 	if !allowed {
-		h.sendError(w, "Forbidden: role does not have execute permission (run: auth-db permission add -r <role> -t '*' -o e)", http.StatusForbidden)
+		h.sendError(w, "Forbidden: role does not have RBAC admin permission (run: auth-db permission add -r <role> -t '"+rbacAdminTable+"' -o e)", http.StatusForbidden)
 		return role, requestID, false
 	}
 	return role, requestID, true

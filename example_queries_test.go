@@ -66,6 +66,15 @@ func setupExampleModule(t *testing.T) (*DuckDB, func()) {
 		mgr.Close()
 		t.Fatalf("setupExampleModule: grant execute to admin: %v", err)
 	}
+	// Grant admin the '__rbac_admin__' sentinel (equivalent to `auth-db migrate`).
+	_, err = mgr.AuthDB().Exec(`
+		INSERT INTO permissions (id, role_name, table_name, can_execute)
+		VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM permissions), 'admin', '__rbac_admin__', true)
+	`)
+	if err != nil {
+		mgr.Close()
+		t.Fatalf("setupExampleModule: grant rbac admin to admin: %v", err)
+	}
 
 	// Create users table as documented in EXAMPLE_QUERIES.md
 	_, err = mgr.ExecMain(`CREATE TABLE users (
@@ -881,6 +890,13 @@ func TestExampleQueries_AdminReloadInit_Success(t *testing.T) {
 	}
 	if _, err := mgr.AuthDB().Exec(`UPDATE permissions SET can_execute = true WHERE role_name = 'admin'`); err != nil {
 		t.Fatalf("grant execute to admin: %v", err)
+	}
+	// Grant admin the '__rbac_admin__' sentinel (equivalent to `auth-db migrate`).
+	if _, err := mgr.AuthDB().Exec(`
+		INSERT INTO permissions (id, role_name, table_name, can_execute)
+		VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM permissions), 'admin', '__rbac_admin__', true)
+	`); err != nil {
+		t.Fatalf("grant rbac admin to admin: %v", err)
 	}
 
 	d := &DuckDB{

@@ -62,7 +62,9 @@ func migrateCmd() *cobra.Command {
 up to date with the current version of the Caddy DuckDB module.
 
 Safe to run multiple times (idempotent). Currently applies:
-  - Add can_execute column to permissions table (enables POST /duckdb/execute)`,
+  - Add can_execute column to permissions table (enables POST /duckdb/execute)
+  - Grant the admin role the '__rbac_admin__' permission (enables the live
+    /duckdb/admin/* RBAC endpoints, separately from raw SQL execute)`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMigrate()
 		},
@@ -89,6 +91,19 @@ func runMigrate() error {
 		return fmt.Errorf("failed to update admin execute permission: %w", err)
 	}
 	fmt.Println("✓ admin role granted execute permission")
+
+	// Migration: grant the admin role the '__rbac_admin__' sentinel permission,
+	// which gates the live /duckdb/admin/* RBAC endpoints separately from raw
+	// SQL execute on '*' (idempotent upsert).
+	_, err = db.Exec(`
+		INSERT INTO permissions (id, role_name, table_name, can_create, can_read, can_update, can_delete, can_query, can_execute)
+		VALUES (nextval('permissions_id_seq'), 'admin', '__rbac_admin__', false, false, false, false, false, true)
+		ON CONFLICT (role_name, table_name) DO UPDATE SET can_execute = true
+	`)
+	if err != nil {
+		return fmt.Errorf("failed to grant admin rbac-admin permission: %w", err)
+	}
+	fmt.Println("✓ admin role granted RBAC admin permission ('__rbac_admin__')")
 	fmt.Println("\nMigration complete. Restart the Caddy server to apply changes.")
 	return nil
 }
@@ -384,6 +399,11 @@ func runInit(withDefaults bool) error {
 			-- Default permissions
 			INSERT INTO permissions (id, role_name, table_name, can_create, can_read, can_update, can_delete, can_query, can_execute)
 			VALUES (nextval('permissions_id_seq'), 'admin', '*', true, true, true, true, true, true);
+
+			-- '__rbac_admin__' is a reserved sentinel (never a real table) gating the
+			-- /duckdb/admin/* RBAC endpoints separately from raw SQL execute on '*'.
+			INSERT INTO permissions (id, role_name, table_name, can_create, can_read, can_update, can_delete, can_query, can_execute)
+			VALUES (nextval('permissions_id_seq'), 'admin', '__rbac_admin__', false, false, false, false, false, true);
 
 			INSERT INTO permissions (id, role_name, table_name, can_create, can_read, can_update, can_delete, can_query, can_execute)
 			VALUES (nextval('permissions_id_seq'), 'editor', '*', true, true, true, true, false, false);

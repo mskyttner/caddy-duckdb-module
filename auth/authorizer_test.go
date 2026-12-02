@@ -278,6 +278,65 @@ func TestCheckPermission_Reader(t *testing.T) {
 	}
 }
 
+func TestCheckExactPermission_WildcardDoesNotApply(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	auth := NewAuthorizer(db)
+
+	_, err := db.Exec(`INSERT INTO roles (role_name, description) VALUES ('analyst', 'test role')`)
+	if err != nil {
+		t.Fatalf("Failed to insert role: %v", err)
+	}
+
+	// A role with can_execute on '*' (raw SQL) must not thereby pass an
+	// exact-match check for a different table_name, e.g. the
+	// '__rbac_admin__' sentinel.
+	_, err = db.Exec(`
+		INSERT INTO permissions (id, role_name, table_name, can_create, can_read, can_update, can_delete, can_query, can_execute)
+		VALUES (nextval('permissions_id_seq'), 'analyst', '*', false, false, false, false, true, true)
+	`)
+	if err != nil {
+		t.Fatalf("Failed to insert permission: %v", err)
+	}
+
+	allowed, err := auth.CheckExactPermission("analyst", "__rbac_admin__", OperationExecute)
+	if err != nil {
+		t.Fatalf("Failed to check permission: %v", err)
+	}
+	if allowed {
+		t.Error("Expected '*' grant to NOT satisfy an exact-match check on '__rbac_admin__'")
+	}
+
+	// Sanity check: CheckPermission's normal wildcard fallback DOES allow it,
+	// confirming the two methods differ as intended.
+	allowed, err = auth.CheckPermission("analyst", "__rbac_admin__", OperationExecute)
+	if err != nil {
+		t.Fatalf("Failed to check permission: %v", err)
+	}
+	if !allowed {
+		t.Error("Expected CheckPermission's '*' wildcard fallback to allow this")
+	}
+
+	// Granting the sentinel exactly must then pass.
+	_, err = db.Exec(`
+		INSERT INTO permissions (id, role_name, table_name, can_create, can_read, can_update, can_delete, can_query, can_execute)
+		VALUES (nextval('permissions_id_seq'), 'analyst', '__rbac_admin__', false, false, false, false, false, true)
+	`)
+	if err != nil {
+		t.Fatalf("Failed to insert permission: %v", err)
+	}
+	auth.InvalidatePermissionCache()
+
+	allowed, err = auth.CheckExactPermission("analyst", "__rbac_admin__", OperationExecute)
+	if err != nil {
+		t.Fatalf("Failed to check permission: %v", err)
+	}
+	if !allowed {
+		t.Error("Expected exact grant on '__rbac_admin__' to pass")
+	}
+}
+
 func TestCreateRole(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()

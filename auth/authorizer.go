@@ -146,6 +146,61 @@ func (a *Authorizer) CheckPermission(roleName string, tableName string, operatio
 	return allowed, nil
 }
 
+// CheckExactPermission checks a permission on tableName without the '*'
+// wildcard fallback CheckPermission applies. Needed for permissions that
+// must not be implied by a role's blanket '*' grant, e.g. the
+// '__rbac_admin__' sentinel: granting can_execute on '*' (raw SQL) must not
+// also grant RBAC administration.
+func (a *Authorizer) CheckExactPermission(roleName string, tableName string, operation Operation) (bool, error) {
+	cacheKey := fmt.Sprintf("exact:%s:%s:%s", roleName, tableName, operation)
+
+	if cached, ok := a.permissionCache.Get(cacheKey); ok {
+		return cached, nil
+	}
+
+	allowed, err := a.checkExactPermissionDB(roleName, tableName, operation)
+	if err != nil {
+		return false, err
+	}
+
+	a.permissionCache.Add(cacheKey, allowed)
+	return allowed, nil
+}
+
+// checkExactPermissionDB performs the lookup for CheckExactPermission: an
+// exact table_name match only, no '*' fallback.
+func (a *Authorizer) checkExactPermissionDB(roleName string, tableName string, operation Operation) (bool, error) {
+	query := `
+		SELECT can_create, can_read, can_update, can_delete, can_query, can_execute
+		FROM permissions
+		WHERE role_name = $1 AND table_name = $2
+	`
+
+	var perm Permission
+	err := a.authDB.QueryRow(query, roleName, tableName).Scan(
+		&perm.CanCreate,
+		&perm.CanRead,
+		&perm.CanUpdate,
+		&perm.CanDelete,
+		&perm.CanQuery,
+		&perm.CanExecute,
+	)
+
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		// Legacy schema (no can_execute column) can never satisfy an exact
+		// execute-permission check -- deny rather than error.
+		if strings.Contains(err.Error(), "can_execute") {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to query permissions: %w", err)
+	}
+
+	return permissionAllowed(perm, operation)
+}
+
 // checkPermissionDB performs the actual database lookup for permissions.
 // It tries the current schema (with can_execute) first, and falls back to the
 // legacy schema (without can_execute) for databases that have not been migrated yet.

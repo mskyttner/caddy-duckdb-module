@@ -711,8 +711,12 @@ the embedded engine, which is why this is done by the module.
 API keys, roles, and permissions can be managed over HTTP, live, through the running server's own
 connection to `auth.db` — no restart, and no editing the database file externally. Each write
 immediately invalidates the authorizer's in-memory cache, so the change is visible on the very
-next request. All ten endpoints require `can_execute` permission (same permission as
-`/duckdb/execute` and `/duckdb/admin/reload-init`).
+next request. All ten endpoints require `can_execute` permission on the reserved `__rbac_admin__`
+table name — a separate permission from `can_execute` on `*` (raw SQL, also used by
+`/duckdb/admin/reload-init`), so a role with full query/execute rights on data does not
+automatically gain the ability to manage keys, roles, or permissions. Grant it with:
+`auth-db permission add -r <role> -t '__rbac_admin__' -o e`. The `admin` role gets it by default
+from `auth-db init`/`migrate`.
 
 ```bash
 # Create a role
