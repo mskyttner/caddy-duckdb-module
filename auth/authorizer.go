@@ -497,6 +497,54 @@ func (a *Authorizer) GetPermissions(roleName string) ([]Permission, error) {
 	return permissions, nil
 }
 
+// ListRoles returns every role.
+func (a *Authorizer) ListRoles() ([]Role, error) {
+	rows, err := a.authDB.Query(`
+		SELECT role_name, description FROM roles ORDER BY role_name
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query roles: %w", err)
+	}
+	defer rows.Close()
+
+	var roles []Role
+	for rows.Next() {
+		var role Role
+		if err := rows.Scan(&role.RoleName, &role.Description); err != nil {
+			return nil, fmt.Errorf("failed to scan role: %w", err)
+		}
+		roles = append(roles, role)
+	}
+	return roles, nil
+}
+
+// ListAPIKeys returns every API key, most recently created first.
+func (a *Authorizer) ListAPIKeys() ([]APIKey, error) {
+	rows, err := a.authDB.Query(`
+		SELECT key, role_name, COALESCE(note, ''), created_at, expires_at, is_active
+		FROM api_keys
+		ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query API keys: %w", err)
+	}
+	defer rows.Close()
+
+	var keys []APIKey
+	for rows.Next() {
+		var key APIKey
+		var expiresAt sql.NullTime
+		if err := rows.Scan(&key.Key, &key.RoleName, &key.Note, &key.CreatedAt, &expiresAt, &key.IsActive); err != nil {
+			return nil, fmt.Errorf("failed to scan API key: %w", err)
+		}
+		if expiresAt.Valid {
+			key.ExpiresAt = &expiresAt.Time
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
 // getPermissionsLegacy queries the five-column schema for un-migrated databases.
 func (a *Authorizer) getPermissionsLegacy(roleName string) ([]Permission, error) {
 	rows, err := a.authDB.Query(`

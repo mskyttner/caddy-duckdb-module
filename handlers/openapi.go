@@ -85,6 +85,10 @@ func (h *OpenAPIHandler) generateOpenAPISpec() map[string]interface{} {
 				"name":        "OpenAPI",
 				"description": "API documentation",
 			},
+			{
+				"name":        "Admin",
+				"description": "Live administration: reload init_file, and manage API keys/roles/permissions without a restart",
+			},
 		},
 		"paths":      h.generatePaths(),
 		"components": h.generateComponents(),
@@ -167,6 +171,30 @@ func (h *OpenAPIHandler) generatePaths() map[string]interface{} {
 		},
 		"/admin/reload-init": map[string]interface{}{
 			"post": h.generateReloadInitOperation(),
+		},
+		"/admin/keys": map[string]interface{}{
+			"post": h.generateCreateKeyOperation(),
+			"get":  h.generateListKeysOperation(),
+		},
+		"/admin/keys/revoke": map[string]interface{}{
+			"post": h.generateRevokeKeyOperation(),
+		},
+		"/admin/roles": map[string]interface{}{
+			"post": h.generateCreateRoleOperation(),
+			"get":  h.generateListRolesOperation(),
+		},
+		"/admin/roles/delete": map[string]interface{}{
+			"post": h.generateDeleteRoleOperation(),
+		},
+		"/admin/permissions": map[string]interface{}{
+			"post": h.generateCreatePermissionOperation(),
+			"get":  h.generateListPermissionsOperation(),
+		},
+		"/admin/permissions/update": map[string]interface{}{
+			"post": h.generateUpdatePermissionOperation(),
+		},
+		"/admin/permissions/delete": map[string]interface{}{
+			"post": h.generateDeletePermissionOperation(),
 		},
 		"/ggsql": map[string]interface{}{
 			"post": h.generateGgsqlOperation(),
@@ -1526,6 +1554,455 @@ func (h *OpenAPIHandler) generateReloadInitOperation() map[string]interface{} {
 			"405": map[string]interface{}{"description": "Method not allowed (use POST)"},
 			"500": map[string]interface{}{"description": "Reload failed (no init_file configured, or a statement failed)"},
 		},
+	}
+}
+
+// adminAuthResponses is the common 401/403 response pair shared by every
+// admin RBAC operation below, which all gate on the execute permission.
+func adminAuthResponses() map[string]interface{} {
+	return map[string]interface{}{
+		"401": map[string]interface{}{"description": "Unauthorized"},
+		"403": map[string]interface{}{"description": "Forbidden (no execute permission)"},
+	}
+}
+
+// generateCreateKeyOperation generates the POST /admin/keys operation spec.
+func (h *OpenAPIHandler) generateCreateKeyOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"201": map[string]interface{}{
+			"description": "API key created. The raw key is returned once, in this response, and never logged.",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"key":        map[string]interface{}{"type": "string"},
+							"role_name":  map[string]interface{}{"type": "string"},
+							"note":       map[string]interface{}{"type": "string"},
+							"expires_at": map[string]interface{}{"type": "string", "format": "date-time", "nullable": true},
+						},
+					},
+				},
+			},
+		},
+		"400": map[string]interface{}{"description": "Bad request (missing role_name, or invalid expires_at)"},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "Create a new API key, live, no restart",
+		"description": "Creates a new API key against the running server's own auth database connection. Takes effect immediately -- the authorizer's API key cache is invalidated on write, there is no restart or reload needed. Requires the `execute` permission on the caller's role.",
+		"operationId": "createAPIKey",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"requestBody": map[string]interface{}{
+			"required": true,
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"role_name":  map[string]interface{}{"type": "string"},
+							"note":       map[string]interface{}{"type": "string"},
+							"expires_at": map[string]interface{}{"type": "string", "format": "date-time", "description": "RFC3339, omit for no expiry"},
+						},
+						"required": []string{"role_name"},
+					},
+				},
+			},
+		},
+		"responses": resp,
+	}
+}
+
+// generateRevokeKeyOperation generates the POST /admin/keys/revoke operation spec.
+func (h *OpenAPIHandler) generateRevokeKeyOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"200": map[string]interface{}{
+			"description": "API key revoked",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type":       "object",
+						"properties": map[string]interface{}{"revoked": map[string]interface{}{"type": "boolean"}},
+					},
+				},
+			},
+		},
+		"400": map[string]interface{}{"description": "Bad request (missing key)"},
+		"404": map[string]interface{}{"description": "API key not found"},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "Revoke an API key, live, no restart",
+		"description": "Sets `is_active = false` on the key and immediately invalidates it in the authorizer's cache -- the very next request using it is rejected, not just after the cache's 5-minute TTL. Requires the `execute` permission on the caller's role.",
+		"operationId": "revokeAPIKey",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"requestBody": map[string]interface{}{
+			"required": true,
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type":       "object",
+						"properties": map[string]interface{}{"key": map[string]interface{}{"type": "string"}},
+						"required":   []string{"key"},
+					},
+				},
+			},
+		},
+		"responses": resp,
+	}
+}
+
+// generateListKeysOperation generates the GET /admin/keys operation spec.
+func (h *OpenAPIHandler) generateListKeysOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"200": map[string]interface{}{
+			"description": "API keys, with each key value masked to its first 8 characters -- the raw value is only ever returned once, at creation.",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"keys": map[string]interface{}{
+								"type": "array",
+								"items": map[string]interface{}{
+									"type": "object",
+									"properties": map[string]interface{}{
+										"key":        map[string]interface{}{"type": "string"},
+										"role_name":  map[string]interface{}{"type": "string"},
+										"note":       map[string]interface{}{"type": "string"},
+										"created_at": map[string]interface{}{"type": "string", "format": "date-time"},
+										"expires_at": map[string]interface{}{"type": "string", "format": "date-time", "nullable": true},
+										"is_active":  map[string]interface{}{"type": "boolean"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "List all API keys",
+		"description": "Requires the `execute` permission on the caller's role.",
+		"operationId": "listAPIKeys",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"responses":   resp,
+	}
+}
+
+// generateCreateRoleOperation generates the POST /admin/roles operation spec.
+func (h *OpenAPIHandler) generateCreateRoleOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"201": map[string]interface{}{
+			"description": "Role created",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"role_name":   map[string]interface{}{"type": "string"},
+							"description": map[string]interface{}{"type": "string"},
+						},
+					},
+				},
+			},
+		},
+		"400": map[string]interface{}{"description": "Bad request (missing role_name)"},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "Create a new role, live, no restart",
+		"description": "Creates a role against the running server's own auth database connection. Requires the `execute` permission on the caller's role.",
+		"operationId": "createRole",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"requestBody": map[string]interface{}{
+			"required": true,
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"role_name":   map[string]interface{}{"type": "string"},
+							"description": map[string]interface{}{"type": "string"},
+						},
+						"required": []string{"role_name"},
+					},
+				},
+			},
+		},
+		"responses": resp,
+	}
+}
+
+// generateDeleteRoleOperation generates the POST /admin/roles/delete operation spec.
+func (h *OpenAPIHandler) generateDeleteRoleOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"200": map[string]interface{}{
+			"description": "Role deleted, along with all its permissions and API keys",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type":       "object",
+						"properties": map[string]interface{}{"deleted": map[string]interface{}{"type": "boolean"}},
+					},
+				},
+			},
+		},
+		"400": map[string]interface{}{"description": "Bad request (missing role_name)"},
+		"404": map[string]interface{}{"description": "Role not found"},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "Delete a role, live, no restart",
+		"description": "Deletes the role, all its permissions, and all its API keys in one call. Requires the `execute` permission on the caller's role.",
+		"operationId": "deleteRole",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"requestBody": map[string]interface{}{
+			"required": true,
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type":       "object",
+						"properties": map[string]interface{}{"role_name": map[string]interface{}{"type": "string"}},
+						"required":   []string{"role_name"},
+					},
+				},
+			},
+		},
+		"responses": resp,
+	}
+}
+
+// generateListRolesOperation generates the GET /admin/roles operation spec.
+func (h *OpenAPIHandler) generateListRolesOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"200": map[string]interface{}{
+			"description": "All roles",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"roles": map[string]interface{}{
+								"type": "array",
+								"items": map[string]interface{}{
+									"type": "object",
+									"properties": map[string]interface{}{
+										"role_name":   map[string]interface{}{"type": "string"},
+										"description": map[string]interface{}{"type": "string"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "List all roles",
+		"description": "Requires the `execute` permission on the caller's role.",
+		"operationId": "listRoles",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"responses":   resp,
+	}
+}
+
+// permissionSchemaProperties is the shared request/response body shape for
+// the create/update permission operations.
+func permissionSchemaProperties() map[string]interface{} {
+	return map[string]interface{}{
+		"role_name":   map[string]interface{}{"type": "string"},
+		"table_name":  map[string]interface{}{"type": "string", "description": "A table name, or '*' for all tables"},
+		"can_create":  map[string]interface{}{"type": "boolean"},
+		"can_read":    map[string]interface{}{"type": "boolean"},
+		"can_update":  map[string]interface{}{"type": "boolean"},
+		"can_delete":  map[string]interface{}{"type": "boolean"},
+		"can_query":   map[string]interface{}{"type": "boolean"},
+		"can_execute": map[string]interface{}{"type": "boolean"},
+	}
+}
+
+// generateCreatePermissionOperation generates the POST /admin/permissions operation spec.
+func (h *OpenAPIHandler) generateCreatePermissionOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"201": map[string]interface{}{
+			"description": "Permission created",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{"type": "object", "properties": permissionSchemaProperties()},
+				},
+			},
+		},
+		"400": map[string]interface{}{"description": "Bad request (missing role_name or table_name)"},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "Grant a permission, live, no restart",
+		"description": "Creates a permission row for a role/table pair against the running server's own auth database connection, then invalidates the permission cache. Requires the `execute` permission on the caller's role.",
+		"operationId": "createPermission",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"requestBody": map[string]interface{}{
+			"required": true,
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type":       "object",
+						"properties": permissionSchemaProperties(),
+						"required":   []string{"role_name", "table_name"},
+					},
+				},
+			},
+		},
+		"responses": resp,
+	}
+}
+
+// generateUpdatePermissionOperation generates the POST /admin/permissions/update operation spec.
+func (h *OpenAPIHandler) generateUpdatePermissionOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"200": map[string]interface{}{
+			"description": "Permission updated",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{"type": "object", "properties": permissionSchemaProperties()},
+				},
+			},
+		},
+		"400": map[string]interface{}{"description": "Bad request (missing role_name or table_name)"},
+		"404": map[string]interface{}{"description": "Permission not found for that role/table pair"},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "Update a permission, live, no restart",
+		"description": "Replaces the operation flags for an existing role/table permission row, then invalidates the permission cache. Requires the `execute` permission on the caller's role.",
+		"operationId": "updatePermission",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"requestBody": map[string]interface{}{
+			"required": true,
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type":       "object",
+						"properties": permissionSchemaProperties(),
+						"required":   []string{"role_name", "table_name"},
+					},
+				},
+			},
+		},
+		"responses": resp,
+	}
+}
+
+// generateDeletePermissionOperation generates the POST /admin/permissions/delete operation spec.
+func (h *OpenAPIHandler) generateDeletePermissionOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"200": map[string]interface{}{
+			"description": "Permission deleted",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type":       "object",
+						"properties": map[string]interface{}{"deleted": map[string]interface{}{"type": "boolean"}},
+					},
+				},
+			},
+		},
+		"400": map[string]interface{}{"description": "Bad request (missing role_name or table_name)"},
+		"404": map[string]interface{}{"description": "Permission not found for that role/table pair"},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "Revoke a permission, live, no restart",
+		"description": "Deletes the permission row for a role/table pair, then invalidates the permission cache. Requires the `execute` permission on the caller's role.",
+		"operationId": "deletePermission",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"requestBody": map[string]interface{}{
+			"required": true,
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type":       "object",
+						"properties": map[string]interface{}{"role_name": map[string]interface{}{"type": "string"}, "table_name": map[string]interface{}{"type": "string"}},
+						"required":   []string{"role_name", "table_name"},
+					},
+				},
+			},
+		},
+		"responses": resp,
+	}
+}
+
+// generateListPermissionsOperation generates the GET /admin/permissions operation spec.
+func (h *OpenAPIHandler) generateListPermissionsOperation() map[string]interface{} {
+	resp := map[string]interface{}{
+		"200": map[string]interface{}{
+			"description": "Permissions for the given role",
+			"content": map[string]interface{}{
+				"application/json": map[string]interface{}{
+					"schema": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"permissions": map[string]interface{}{
+								"type":  "array",
+								"items": map[string]interface{}{"type": "object", "properties": permissionSchemaProperties()},
+							},
+						},
+					},
+				},
+			},
+		},
+		"400": map[string]interface{}{"description": "Bad request (missing role_name query parameter)"},
+	}
+	for k, v := range adminAuthResponses() {
+		resp[k] = v
+	}
+	return map[string]interface{}{
+		"tags":        []string{"Admin"},
+		"summary":     "List permissions for a role",
+		"description": "Requires the `execute` permission on the caller's role.",
+		"operationId": "listPermissions",
+		"security":    []map[string]interface{}{{"ApiKeyAuth": []string{}}},
+		"parameters": []map[string]interface{}{
+			{
+				"name":        "role_name",
+				"in":          "query",
+				"required":    true,
+				"schema":      map[string]interface{}{"type": "string"},
+				"description": "The role to list permissions for",
+			},
+		},
+		"responses": resp,
 	}
 }
 

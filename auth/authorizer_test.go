@@ -358,3 +358,70 @@ func TestGetPermissions(t *testing.T) {
 		t.Errorf("Expected 2 permissions, got %d", len(perms))
 	}
 }
+
+func TestListRoles(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	auth := NewAuthorizer(db)
+
+	if err := auth.CreateRole("writer", "Read-write access"); err != nil {
+		t.Fatalf("Failed to create role: %v", err)
+	}
+
+	roles, err := auth.ListRoles()
+	if err != nil {
+		t.Fatalf("Failed to list roles: %v", err)
+	}
+
+	// setupTestDB already seeds admin and reader, plus the writer role just created
+	if len(roles) != 3 {
+		t.Errorf("Expected 3 roles, got %d", len(roles))
+	}
+
+	var found bool
+	for _, r := range roles {
+		if r.RoleName == "writer" && r.Description == "Read-write access" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Expected to find the writer role in %+v", roles)
+	}
+}
+
+func TestListAPIKeys(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	auth := NewAuthorizer(db)
+
+	if err := auth.CreateAPIKeyWithNote("key-one", "admin", "first key", nil); err != nil {
+		t.Fatalf("Failed to create API key: %v", err)
+	}
+	if err := auth.CreateAPIKeyWithNote("key-two", "reader", "second key", nil); err != nil {
+		t.Fatalf("Failed to create API key: %v", err)
+	}
+
+	keys, err := auth.ListAPIKeys()
+	if err != nil {
+		t.Fatalf("Failed to list API keys: %v", err)
+	}
+
+	if len(keys) != 2 {
+		t.Errorf("Expected 2 API keys, got %d", len(keys))
+	}
+
+	var foundOne, foundTwo bool
+	for _, k := range keys {
+		if k.Key == "key-one" && k.RoleName == "admin" && k.Note == "first key" {
+			foundOne = true
+		}
+		if k.Key == "key-two" && k.RoleName == "reader" && k.Note == "second key" {
+			foundTwo = true
+		}
+	}
+	if !foundOne || !foundTwo {
+		t.Errorf("Expected to find both keys in %+v", keys)
+	}
+}
