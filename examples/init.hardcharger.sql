@@ -10,9 +10,16 @@
 -- HC_USER / HC_PASS must be set in the container environment (compose
 -- `environment:`, from a .env file or the host env -- never hardcoded here).
 -- The host:port below is deployment-specific, like the bind-mounted file
--- paths in examples/init.sql -- edit it for the target Hardcharger server
--- (there is no ${VAR} templating in init.sql; only getenv() inside SQL
--- expressions, used below for the credentials).
+-- paths in examples/init.sql -- edit it for the target Hardcharger server.
+--
+-- Credentials use this module's own ${NAME} env-var expansion
+-- (database/init.go, see PR #54) rather than DuckDB's getenv(): getenv()
+-- needs the core_functions extension's catalog registration gated behind
+-- enable_external_access, which this module's duckdb-go/v2 engine doesn't
+-- expose (confirmed: "Cannot enable external access while database is
+-- running" -- the setting can't be flipped post-connection). ${NAME} is
+-- expanded by this module in Go, before the statement ever reaches
+-- DuckDB, so it has no such dependency.
 
 SET search_path='memory,main';
 
@@ -28,8 +35,8 @@ CREATE OR REPLACE SECRET hc (
     SCOPE 'hardcharger://db.swemetrics.se:443',
     driver 'hardcharger',
     uri 'hardcharger://db.swemetrics.se:443',
-    username getenv('HC_USER'),
-    password getenv('HC_PASS')
+    username '${HC_USER}',
+    password '${HC_PASS}'
 );
 
 ATTACH IF NOT EXISTS 'hardcharger://db.swemetrics.se:443' AS hc (TYPE adbc);
