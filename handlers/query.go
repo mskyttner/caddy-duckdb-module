@@ -106,6 +106,10 @@ func (h *QueryHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.sendErrorWithRequest(w, r, "Access to internal auth tables is forbidden", http.StatusForbidden)
 		return
 	}
+	if containsConnectStatement(sqlQuery) {
+		h.sendErrorWithRequest(w, r, "CONNECT/DISCONNECT statements are forbidden", http.StatusForbidden)
+		return
+	}
 
 	// Log the query (be careful with sensitive data in production)
 	h.logger.Info("Executing query",

@@ -175,6 +175,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 			if containsInternalTables(sql) {
 				return textResult("Error: access to internal auth tables is forbidden"), nil
 			}
+			if containsConnectStatement(sql) {
+				return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
+			}
 			limit := maxRows
 			if n := argInt(req, "max_rows", 0); n > 0 {
 				limit = n
@@ -202,6 +205,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 			}
 			if containsInternalTables(sql) {
 				return textResult("Error: access to internal auth tables is forbidden"), nil
+			}
+			if containsConnectStatement(sql) {
+				return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
 			}
 			result, err := dbMgr.ExecMain(sql)
 			if err != nil {
@@ -244,6 +250,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 			}
 			if containsInternalTables(sql) {
 				return textResult("Error: access to internal auth tables is forbidden"), nil
+			}
+			if containsConnectStatement(sql) {
+				return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
 			}
 			format := argString(req, "format", "parquet")
 			ttlMinutes := argInt(req, "ttl_minutes", 0)
@@ -311,6 +320,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 			}
 			if containsInternalTables(sql) {
 				return textResult("Error: access to internal auth tables is forbidden"), nil
+			}
+			if containsConnectStatement(sql) {
+				return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
 			}
 			format := argString(req, "format", "vegalite")
 			ttlMinutes := argInt(req, "ttl_minutes", 0)
@@ -579,6 +591,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 				}
 				if containsInternalTables(userSQL) {
 					return textResult("Error: access to internal auth tables is forbidden"), nil
+				}
+				if containsConnectStatement(userSQL) {
+					return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
 				}
 				summarizeSQL = "SUMMARIZE (" + userSQL + ")"
 			}

@@ -83,6 +83,10 @@ func (h *HTTPServerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.sendError(w, "Access to internal auth tables is forbidden", http.StatusForbidden)
 		return
 	}
+	if containsConnectStatement(sqlQuery) {
+		h.sendError(w, "CONNECT/DISCONNECT statements are forbidden", http.StatusForbidden)
+		return
+	}
 
 	// Only allow read-only SQL on this endpoint
 	if !h.isSelectQuery(sqlQuery) {
