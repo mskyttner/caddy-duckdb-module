@@ -40,6 +40,10 @@ COPY . .
 # -ldflags="-s -w" strips debug info and symbol table (~20% smaller)
 RUN CGO_ENABLED=1 go build -ldflags="-s -w" -o caddy ./cmd/caddy
 
+# auth-db: used by the entrypoint script below to seed a fresh auth
+# database on first start (see docker-entrypoint.sh).
+RUN CGO_ENABLED=1 go build -ldflags="-s -w" -o auth-db ./tools/auth-db-src
+
 # =============================================================================
 # Stage 2: Hardcharger ADBC driver
 #
@@ -101,6 +105,12 @@ RUN cd /app/swagger-ui-dist && \
 
 # Copy binary from builder with correct ownership (avoids layer duplication)
 COPY --from=builder --chown=caddy:caddy /build/caddy .
+COPY --from=builder --chown=caddy:caddy /build/auth-db /usr/local/bin/auth-db
+
+# Entrypoint: seeds a fresh auth database on first start (see the script
+# itself for the exact guard -- never touches an existing auth.db).
+COPY --chown=caddy:caddy docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 
 # Copy Query UI
 COPY --chown=caddy:caddy assets/index.html /app/query-ui/index.html
@@ -181,5 +191,5 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 USER caddy
 
 # Default command
-ENTRYPOINT ["/app/caddy"]
+ENTRYPOINT ["/app/docker-entrypoint.sh", "/app/caddy"]
 CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

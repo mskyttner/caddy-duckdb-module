@@ -6,13 +6,15 @@
 # (see Dockerfile) and the `hardcharger()` macro defined in init.hardcharger.sql.
 #
 # One-time setup (run from the repo root):
-#   mkdir -p examples/hardcharger-data
-#   ./tools/auth-db init -d examples/hardcharger-data/auth.db
-#   ./tools/auth-db key add -d examples/hardcharger-data/auth.db -r admin
-#   # Save the displayed API key!
-#
+#   mkdir -p examples/hardcharger-data && chmod 777 examples/hardcharger-data
 #   export HC_USER=...  HC_PASS=...   # a Hardcharger user with a password
 #                                      # (see https://db.swemetrics.se/ui/)
+#
+# No separate `auth-db init` step: the image's entrypoint seeds a fresh
+# auth database with a default admin role + API key on first start, since
+# examples/hardcharger-data/auth.db doesn't exist yet (see
+# docker-entrypoint.sh -- it never touches an existing auth.db, so this is
+# a no-op for a redeployed/already-initialized directory).
 #
 # Edit the host:port in init.hardcharger.sql before starting -- it is
 # deployment-specific, like the bind-mounted database paths in
@@ -21,6 +23,10 @@
 # Start / stop:
 #   podman-compose -f examples/compose.hardcharger.yaml up -d
 #   podman-compose -f examples/compose.hardcharger.yaml down
+#
+# Get the seeded admin API key (written inside the container, not
+# world-readable on the host -- see docker-entrypoint.sh):
+#   podman exec hardcharger-mcp cat /data/auth/admin-api-key.txt
 #
 # MCP endpoint: http://localhost:8098/duckdb/mcp
 #   Use X-API-Key: <your-key> header for authentication.
