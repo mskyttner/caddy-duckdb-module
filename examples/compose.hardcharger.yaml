@@ -39,6 +39,18 @@ services:
     container_name: hardcharger-mcp
     ports:
       - "8098:8080"
+    # Unlike every other example here, this deployment needs outbound DNS
+    # to reach a remote Hardcharger server (ATTACH at init time). If
+    # startup fails with "dial tcp: lookup ... connection refused/i/o
+    # timeout" against the compose bridge network's own resolver address
+    # (e.g. 10.89.x.x:53), that network has no DNS forwarder at all --
+    # broader than the documented internal:true/dnsname-plugin gap in
+    # feedback_podman_compose_gotchas.md, and a compose-level `dns:`
+    # override does not fix it (tested: podman's bridge-network resolver
+    # address still wins). Confirmed working instead: run the equivalent
+    # `podman run ...` directly (no podman-compose network involved) --
+    # see the project's own default podman networking, which resolves
+    # fine without this override.
     volumes:
       - ./Caddyfile.docker:/etc/caddy/Caddyfile:ro
       - ./init.hardcharger.sql:/data/init.sql:ro
