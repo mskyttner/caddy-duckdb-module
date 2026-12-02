@@ -41,12 +41,15 @@ CREATE OR REPLACE SECRET hc (
 
 ATTACH IF NOT EXISTS 'hardcharger://db.swemetrics.se:443' AS hc (TYPE adbc);
 
--- This module's /query and MCP `query` tool run one statement per call, so
 -- Hardcharger's stateful CONNECT/DISCONNECT session mode (which sends
 -- following statements verbatim in Hardcharger's own dialect) does not fit
--- here -- use adbc_scan() per call instead. The result comes back as a
--- normal relation, so it can be filtered, joined with local tables, or
--- exported like any other query:
+-- this module's one-shot prepare/execute-per-call model -- reproduced, it
+-- corrupts the shared connection until the server is restarted, not just a
+-- clean failure. The module itself now rejects CONNECT/DISCONNECT outright
+-- (handlers/internal_tables.go's containsConnectStatement), so this is
+-- enforced, not just documented -- use adbc_scan() per call instead. The
+-- result comes back as a normal relation, so it can be filtered, joined
+-- with local tables, or exported like any other query:
 --
 --   FROM adbc_scan('hc', 'FROM openalex.works ORDER BY cited_by_count DESC LIMIT 100')
 --
