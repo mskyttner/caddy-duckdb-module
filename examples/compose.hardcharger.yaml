@@ -1,0 +1,61 @@
+# examples/compose.hardcharger.yaml — Hardcharger pass-through MCP server
+#
+# Exposes a remote Hardcharger/DuckDB server (e.g. db.swemetrics.se) through
+# this module's own MCP tools (query, list_tables, describe, ...), via the
+# adbc_scanner extension + Hardcharger ADBC driver baked into the image
+# (see Dockerfile) and the `hardcharger()` macro defined in init.hardcharger.sql.
+#
+# One-time setup (run from the repo root):
+#   mkdir -p examples/hardcharger-data
+#   ./tools/auth-db init -d examples/hardcharger-data/auth.db
+#   ./tools/auth-db key add -d examples/hardcharger-data/auth.db -r admin
+#   # Save the displayed API key!
+#
+#   export HC_USER=...  HC_PASS=...   # a Hardcharger user with a password
+#                                      # (see https://db.swemetrics.se/ui/)
+#
+# Edit the host:port in init.hardcharger.sql before starting -- it is
+# deployment-specific, like the bind-mounted database paths in
+# examples/compose.yaml.
+#
+# Start / stop:
+#   podman-compose -f examples/compose.hardcharger.yaml up -d
+#   podman-compose -f examples/compose.hardcharger.yaml down
+#
+# MCP endpoint: http://localhost:8098/duckdb/mcp
+#   Use X-API-Key: <your-key> header for authentication.
+#
+# From an LLM: FROM hardcharger('FROM openalex.works ORDER BY cited_by_count DESC LIMIT 100')
+
+services:
+  hardcharger-mcp:
+    image: ghcr.io/mskyttner/caddy-duckdb-module
+    container_name: hardcharger-mcp
+    ports:
+      - "8098:8080"
+    volumes:
+      - ./Caddyfile.docker:/etc/caddy/Caddyfile:ro
+      - ./init.hardcharger.sql:/data/init.sql:ro
+      - ./hardcharger-data:/data/auth
+    environment:
+      - TZ=UTC
+      - "DUCKDB_DATABASE_PATH=:memory:"
+      - DUCKDB_AUTH_DATABASE_PATH=/data/auth/auth.db
+      - DUCKDB_INIT_FILE=/data/init.sql
+      - DUCKDB_ACCESS_MODE=read_write
+      - DUCKDB_QUERY_TIMEOUT=60s
+      - DUCKDB_THREADS=4
+      - DUCKDB_CORS_ORIGINS=*
+      # Hardcharger credentials -- a user with a password, never a browser
+      # SSO session (scripts/containers can't open a browser). Set these in
+      # the shell before `podman-compose up`, or in a .env file next to this
+      # compose file (keep that file out of git).
+      - HC_USER=${HC_USER}
+      - HC_PASS=${HC_PASS}
+    restart: unless-stopped
+    healthcheck:
+      test: "curl -fsS http://localhost:8080/duckdb/health"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
