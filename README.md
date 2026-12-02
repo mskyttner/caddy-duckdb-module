@@ -1033,7 +1033,7 @@ Available MCP tools:
 | `view_definition` | Show the SQL definition of a view or table macro |
 | `relationships` | Infer foreign-key relationships from column naming patterns |
 | `time_range` | Find min/max dates in timestamp columns across tables |
-| `server_status` | DuckDB memory usage and settings snapshot |
+| `server_status` | DuckDB memory snapshot split in cache (`cache_bytes`, normally full, evictable) and working memory (`working_bytes`, `working_pct_of_limit`), `spill_bytes`, key settings and a plain-language `assessment` |
 | `import_remote` | Download a parquet/csv/json file from an HTTPS URL and register it as a queryable table macro (`FROM alias()`) |
 | `list_imports` | List all active remote imports with row counts, size, and expiry |
 | `drop_import` | Remove a named remote import and delete the local file |
