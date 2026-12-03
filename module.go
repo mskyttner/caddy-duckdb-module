@@ -624,6 +624,42 @@ func (d *DuckDB) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhtt
 		// Reload init_file without restarting (requires execute permission)
 		d.adminHandler.ServeReloadInit(w, r)
 		return nil
+	} else if r.URL.Path == d.routePrefix+"/admin/keys" {
+		// Create (POST) or list (GET) API keys, live, no restart
+		if r.Method == http.MethodGet {
+			d.adminHandler.ServeListKeys(w, r)
+		} else {
+			d.adminHandler.ServeCreateKey(w, r)
+		}
+		return nil
+	} else if r.URL.Path == d.routePrefix+"/admin/keys/revoke" {
+		d.adminHandler.ServeRevokeKey(w, r)
+		return nil
+	} else if r.URL.Path == d.routePrefix+"/admin/roles" {
+		// Create (POST) or list (GET) roles, live, no restart
+		if r.Method == http.MethodGet {
+			d.adminHandler.ServeListRoles(w, r)
+		} else {
+			d.adminHandler.ServeCreateRole(w, r)
+		}
+		return nil
+	} else if r.URL.Path == d.routePrefix+"/admin/roles/delete" {
+		d.adminHandler.ServeDeleteRole(w, r)
+		return nil
+	} else if r.URL.Path == d.routePrefix+"/admin/permissions" {
+		// Create (POST) or list (GET) permissions, live, no restart
+		if r.Method == http.MethodGet {
+			d.adminHandler.ServeListPermissions(w, r)
+		} else {
+			d.adminHandler.ServeCreatePermission(w, r)
+		}
+		return nil
+	} else if r.URL.Path == d.routePrefix+"/admin/permissions/update" {
+		d.adminHandler.ServeUpdatePermission(w, r)
+		return nil
+	} else if r.URL.Path == d.routePrefix+"/admin/permissions/delete" {
+		d.adminHandler.ServeDeletePermission(w, r)
+		return nil
 	} else if r.URL.Path == d.routePrefix+"/export" {
 		// Export query results to file (returns URL, not row data)
 		d.exportHandler.ServeHTTP(w, r)

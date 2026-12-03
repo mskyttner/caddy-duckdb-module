@@ -496,6 +496,13 @@ All endpoints are under the configured route prefix (default: `/duckdb`). All re
 | `/query/{sql}/result.{fmt}` | GET | key | Read-only SQL via URL |
 | `/execute` | POST | key + `can_execute` | Run write SQL (INSERT/UPDATE/DELETE/DDL) |
 | `/admin/reload-init` | POST | key + `can_execute` | Reload `init_file` without restarting (also triggerable via `SIGHUP`) |
+| `/admin/keys` | POST, GET | key + `can_execute` | Create or list API keys, live, no restart — see [below](#live-rbac-administration) |
+| `/admin/keys/revoke` | POST | key + `can_execute` | Revoke an API key, live, no restart |
+| `/admin/roles` | POST, GET | key + `can_execute` | Create or list roles, live, no restart |
+| `/admin/roles/delete` | POST | key + `can_execute` | Delete a role (and its keys/permissions), live, no restart |
+| `/admin/permissions` | POST, GET | key + `can_execute` | Grant or list permissions, live, no restart |
+| `/admin/permissions/update` | POST | key + `can_execute` | Update a permission, live, no restart |
+| `/admin/permissions/delete` | POST | key + `can_execute` | Revoke a permission, live, no restart |
 | `/export` | POST | key | Run SQL → server file → return URL |
 | `/exports/{filename}` | GET | none (UUID token) | Download an exported file |
 | `/public-exports/{filename}` | GET | none (UUID token) | Download a public exported file (no auth needed) |
@@ -698,6 +705,46 @@ An unset or empty variable fails the statement with an error naming the variable
 statement is logged and reported with its unexpanded text. Values are inserted as-is except that single quotes are
 doubled, so use `${NAME}` inside a `'...'` literal. Comments are not expanded. DuckDB's `getenv()` is not available in
 the embedded engine, which is why this is done by the module.
+
+### Live RBAC Administration
+
+API keys, roles, and permissions can be managed over HTTP, live, through the running server's own
+connection to `auth.db` — no restart, and no editing the database file externally. Each write
+immediately invalidates the authorizer's in-memory cache, so the change is visible on the very
+next request. All ten endpoints require `can_execute` permission on the reserved `__rbac_admin__`
+table name — a separate permission from `can_execute` on `*` (raw SQL, also used by
+`/duckdb/admin/reload-init`), so a role with full query/execute rights on data does not
+automatically gain the ability to manage keys, roles, or permissions. Grant it with:
+`auth-db permission add -r <role> -t '__rbac_admin__' -o e`. The `admin` role gets it by default
+from `auth-db init`/`migrate`.
+
+```bash
+# Create a role
+curl -X POST http://localhost:8080/duckdb/admin/roles \
+  -H "X-API-Key: your-admin-key" -H "Content-Type: application/json" \
+  -d '{"role_name": "analyst", "description": "Read-only analytics access"}'
+
+# Grant it a permission
+curl -X POST http://localhost:8080/duckdb/admin/permissions \
+  -H "X-API-Key: your-admin-key" -H "Content-Type: application/json" \
+  -d '{"role_name": "analyst", "table_name": "sales", "can_query": true}'
+
+# Create a key for that role -- the raw value is returned once, here, and never logged
+curl -X POST http://localhost:8080/duckdb/admin/keys \
+  -H "X-API-Key: your-admin-key" -H "Content-Type: application/json" \
+  -d '{"role_name": "analyst", "note": "dashboard service"}'
+# {"key":"...","role_name":"analyst","note":"dashboard service","expires_at":null}
+
+# List keys (always masked to the first 8 characters) and revoke one
+curl http://localhost:8080/duckdb/admin/keys -H "X-API-Key: your-admin-key"
+curl -X POST http://localhost:8080/duckdb/admin/keys/revoke \
+  -H "X-API-Key: your-admin-key" -H "Content-Type: application/json" \
+  -d '{"key": "the-full-key-value"}'
+```
+
+The `auth-db` CLI remains for offline/bootstrap use (first-start seeding, disaster recovery when
+the server itself can't start) — these HTTP endpoints are the live management interface for
+everything else.
 
 Reload is **not transactional** across statements — if one statement fails partway through, the
 already-applied statements from that run stay in effect. This is a cheaper failure at startup
@@ -990,7 +1037,7 @@ Available MCP tools:
 | `view_definition` | Show the SQL definition of a view or table macro |
 | `relationships` | Infer foreign-key relationships from column naming patterns |
 | `time_range` | Find min/max dates in timestamp columns across tables |
-| `server_status` | DuckDB memory usage and settings snapshot |
+| `server_status` | DuckDB memory snapshot split in cache (`cache_bytes`, normally full, evictable) and working memory (`working_bytes`, `working_pct_of_limit`), `spill_bytes`, key settings and a plain-language `assessment` |
 | `import_remote` | Download a parquet/csv/json file from an HTTPS URL and register it as a queryable table macro (`FROM alias()`) |
 | `list_imports` | List all active remote imports with row counts, size, and expiry |
 | `drop_import` | Remove a named remote import and delete the local file |

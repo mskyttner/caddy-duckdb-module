@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -175,6 +176,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 			if containsInternalTables(sql) {
 				return textResult("Error: access to internal auth tables is forbidden"), nil
 			}
+			if containsConnectStatement(sql) {
+				return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
+			}
 			limit := maxRows
 			if n := argInt(req, "max_rows", 0); n > 0 {
 				limit = n
@@ -202,6 +206,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 			}
 			if containsInternalTables(sql) {
 				return textResult("Error: access to internal auth tables is forbidden"), nil
+			}
+			if containsConnectStatement(sql) {
+				return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
 			}
 			result, err := dbMgr.ExecMain(sql)
 			if err != nil {
@@ -244,6 +251,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 			}
 			if containsInternalTables(sql) {
 				return textResult("Error: access to internal auth tables is forbidden"), nil
+			}
+			if containsConnectStatement(sql) {
+				return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
 			}
 			format := argString(req, "format", "parquet")
 			ttlMinutes := argInt(req, "ttl_minutes", 0)
@@ -311,6 +321,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 			}
 			if containsInternalTables(sql) {
 				return textResult("Error: access to internal auth tables is forbidden"), nil
+			}
+			if containsConnectStatement(sql) {
+				return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
 			}
 			format := argString(req, "format", "vegalite")
 			ttlMinutes := argInt(req, "ttl_minutes", 0)
@@ -579,6 +592,9 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 				}
 				if containsInternalTables(userSQL) {
 					return textResult("Error: access to internal auth tables is forbidden"), nil
+				}
+				if containsConnectStatement(userSQL) {
+					return textResult("Error: CONNECT/DISCONNECT statements are forbidden"), nil
 				}
 				summarizeSQL = "SUMMARIZE (" + userSQL + ")"
 			}
@@ -962,12 +978,14 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 	srv.AddTool(
 		&mcp.Tool{
 			Name: "server_status",
-			Description: "Return current DuckDB memory usage and key runtime settings. " +
-				"Call this before planning a sequence of heavy queries to understand available " +
-				"memory headroom and whether a previous query has spilled to disk. " +
-				"The 'spill_bytes' field is the key signal: a non-zero value means a prior " +
-				"query overflowed RAM and performance may be degraded — simplify the next " +
-				"query or add filters to reduce result size.",
+			Description: "Return current DuckDB memory usage and key runtime settings, with a plain-language 'assessment'. " +
+				"Memory is split in 'cache_bytes' (table blocks read by earlier queries: it fills up to the limit " +
+				"over time and is evicted when needed, so a full cache is NORMAL and does not mean out of memory) " +
+				"and 'working_bytes' (hash tables, sorts and windows of running queries; 'working_pct_of_limit' is its share of the limit). " +
+				"The real memory signals are a high 'working_pct_of_limit' and a non-zero 'spill_bytes' " +
+				"(a query overflowed RAM and went to disk: slower, so simplify the next query or add filters). " +
+				"DuckDB fails a query that really runs out of memory with an explicit 'Out of Memory Error', " +
+				"so a plain timeout is usually a slow query (for example a cold scan of a large table on a column that is not its leading sort key), not memory.",
 			InputSchema: buildSchema(),
 		},
 		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -1020,14 +1038,31 @@ For full syntax reference fetch the ` + "`duckdb://docs/sql-syntax`" + ` resourc
 				}
 			}
 
-			out := map[string]interface{}{
-				"memory_used_bytes": totalMem,
-				"spill_bytes":       totalSpill,
-				"memory_used_mb":    totalMem / (1024 * 1024),
-				"spill_to_disk":     totalSpill > 0,
-				"settings":          settings,
-				"by_tag":            tags,
+			// Split the total: cache tags hold table blocks read earlier and are evicted when a
+			// query needs memory, so a full cache is normal. The rest is working memory of running
+			// queries (hash tables, sorts, windows ...).
+			var cacheMem int64
+			for _, t := range []string{"BASE_TABLE", "EXTERNAL_FILE_CACHE", "OBJECT_CACHE"} {
+				cacheMem += tags[t].MemoryBytes
 			}
+			workingMem := totalMem - cacheMem
+			limit := parseMemoryLimit(settings["memory_limit"])
+			var workingPct float64
+			if limit > 0 {
+				workingPct = math.Round(float64(workingMem)/float64(limit)*10000) / 100
+			}
+
+			out := map[string]interface{}{
+				"assessment":           memoryAssessment(cacheMem, workingMem, totalSpill, limit),
+				"cache_bytes":          cacheMem,
+				"working_bytes":        workingMem,
+				"working_pct_of_limit": workingPct,
+				"spill_bytes":          totalSpill,
+				"spill_to_disk":        totalSpill > 0,
+				"settings":             settings,
+				"by_tag":               tags,
+			}
+
 			b, err := json.Marshal(out)
 			if err != nil {
 				return textResult("Error serializing server_status: " + err.Error()), nil
@@ -1677,6 +1712,42 @@ func isSimpleIdentifier(s string) bool {
 
 // builtinMCPToolNames is the set of tool names reserved for built-in tools.
 // User macro names that conflict are skipped.
+// parseMemoryLimit turns a DuckDB memory_limit string ("14.9 GiB", "16.0 GB") into bytes; 0 when it cannot be read.
+func parseMemoryLimit(v string) int64 {
+	var n float64
+	var unit string
+	if _, err := fmt.Sscanf(strings.TrimSpace(v), "%f %s", &n, &unit); err != nil {
+		return 0
+	}
+	mult := map[string]float64{
+		"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
+		"KIB": 1 << 10, "MIB": 1 << 20, "GIB": 1 << 30, "TIB": 1 << 40,
+	}[strings.ToUpper(unit)]
+	return int64(n * mult)
+}
+
+// memoryAssessment says in words what the numbers of server_status mean, so a full cache is not read as "out of memory".
+func memoryAssessment(cache, working, spill, limit int64) string {
+	gib := func(b int64) string { return fmt.Sprintf("%.1f GiB", float64(b)/float64(1<<30)) }
+	var parts []string
+	parts = append(parts, fmt.Sprintf("Cache %s (table blocks from earlier queries; filling up to the limit is normal, it is evicted when needed).", gib(cache)))
+	if limit > 0 {
+		pct := float64(working) / float64(limit) * 100
+		parts = append(parts, fmt.Sprintf("Working memory of queries %s (%.1f%% of the %s limit).", gib(working), pct, gib(limit)))
+		switch {
+		case spill > 0:
+			parts = append(parts, fmt.Sprintf("%s has spilled to disk: a query overflowed RAM and ran slower. Simplify it or add filters.", gib(spill)))
+		case pct >= 80:
+			parts = append(parts, "Working memory is high: a running query may soon spill or fail with an Out of Memory Error.")
+		default:
+			parts = append(parts, "No spill. Memory does not explain a timeout right now: a timeout is usually a slow query (cold scan of a big table), not a memory shortage.")
+		}
+	} else if spill > 0 {
+		parts = append(parts, fmt.Sprintf("%s has spilled to disk.", gib(spill)))
+	}
+	return strings.Join(parts, " ")
+}
+
 var builtinMCPToolNames = map[string]bool{
 	"query": true, "execute": true, "export": true, "ggsql_chart": true,
 	"list_databases": true, "list_tables": true, "list_macros": true, "list_extensions": true, "describe": true, "database_info": true,

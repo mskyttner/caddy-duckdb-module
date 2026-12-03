@@ -14,21 +14,21 @@ type APIKey struct {
 
 // Role represents a role in the system.
 type Role struct {
-	RoleName    string
-	Description string
+	RoleName    string `json:"role_name"`
+	Description string `json:"description"`
 }
 
 // Permission represents a permission for a role on a table.
 type Permission struct {
-	ID         int
-	RoleName   string
-	TableName  string
-	CanCreate  bool
-	CanRead    bool
-	CanUpdate  bool
-	CanDelete  bool
-	CanQuery   bool
-	CanExecute bool
+	ID         int    `json:"id"`
+	RoleName   string `json:"role_name"`
+	TableName  string `json:"table_name"`
+	CanCreate  bool   `json:"can_create"`
+	CanRead    bool   `json:"can_read"`
+	CanUpdate  bool   `json:"can_update"`
+	CanDelete  bool   `json:"can_delete"`
+	CanQuery   bool   `json:"can_query"`
+	CanExecute bool   `json:"can_execute"`
 }
 
 // TrustedUser maps an upstream identity (e.g. email from X-Vouch-User) to a role.

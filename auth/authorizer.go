@@ -146,6 +146,61 @@ func (a *Authorizer) CheckPermission(roleName string, tableName string, operatio
 	return allowed, nil
 }
 
+// CheckExactPermission checks a permission on tableName without the '*'
+// wildcard fallback CheckPermission applies. Needed for permissions that
+// must not be implied by a role's blanket '*' grant, e.g. the
+// '__rbac_admin__' sentinel: granting can_execute on '*' (raw SQL) must not
+// also grant RBAC administration.
+func (a *Authorizer) CheckExactPermission(roleName string, tableName string, operation Operation) (bool, error) {
+	cacheKey := fmt.Sprintf("exact:%s:%s:%s", roleName, tableName, operation)
+
+	if cached, ok := a.permissionCache.Get(cacheKey); ok {
+		return cached, nil
+	}
+
+	allowed, err := a.checkExactPermissionDB(roleName, tableName, operation)
+	if err != nil {
+		return false, err
+	}
+
+	a.permissionCache.Add(cacheKey, allowed)
+	return allowed, nil
+}
+
+// checkExactPermissionDB performs the lookup for CheckExactPermission: an
+// exact table_name match only, no '*' fallback.
+func (a *Authorizer) checkExactPermissionDB(roleName string, tableName string, operation Operation) (bool, error) {
+	query := `
+		SELECT can_create, can_read, can_update, can_delete, can_query, can_execute
+		FROM permissions
+		WHERE role_name = $1 AND table_name = $2
+	`
+
+	var perm Permission
+	err := a.authDB.QueryRow(query, roleName, tableName).Scan(
+		&perm.CanCreate,
+		&perm.CanRead,
+		&perm.CanUpdate,
+		&perm.CanDelete,
+		&perm.CanQuery,
+		&perm.CanExecute,
+	)
+
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		// Legacy schema (no can_execute column) can never satisfy an exact
+		// execute-permission check -- deny rather than error.
+		if strings.Contains(err.Error(), "can_execute") {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to query permissions: %w", err)
+	}
+
+	return permissionAllowed(perm, operation)
+}
+
 // checkPermissionDB performs the actual database lookup for permissions.
 // It tries the current schema (with can_execute) first, and falls back to the
 // legacy schema (without can_execute) for databases that have not been migrated yet.
@@ -495,6 +550,54 @@ func (a *Authorizer) GetPermissions(roleName string) ([]Permission, error) {
 		permissions = append(permissions, perm)
 	}
 	return permissions, nil
+}
+
+// ListRoles returns every role.
+func (a *Authorizer) ListRoles() ([]Role, error) {
+	rows, err := a.authDB.Query(`
+		SELECT role_name, description FROM roles ORDER BY role_name
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query roles: %w", err)
+	}
+	defer rows.Close()
+
+	var roles []Role
+	for rows.Next() {
+		var role Role
+		if err := rows.Scan(&role.RoleName, &role.Description); err != nil {
+			return nil, fmt.Errorf("failed to scan role: %w", err)
+		}
+		roles = append(roles, role)
+	}
+	return roles, nil
+}
+
+// ListAPIKeys returns every API key, most recently created first.
+func (a *Authorizer) ListAPIKeys() ([]APIKey, error) {
+	rows, err := a.authDB.Query(`
+		SELECT key, role_name, COALESCE(note, ''), created_at, expires_at, is_active
+		FROM api_keys
+		ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query API keys: %w", err)
+	}
+	defer rows.Close()
+
+	var keys []APIKey
+	for rows.Next() {
+		var key APIKey
+		var expiresAt sql.NullTime
+		if err := rows.Scan(&key.Key, &key.RoleName, &key.Note, &key.CreatedAt, &expiresAt, &key.IsActive); err != nil {
+			return nil, fmt.Errorf("failed to scan API key: %w", err)
+		}
+		if expiresAt.Valid {
+			key.ExpiresAt = &expiresAt.Time
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 // getPermissionsLegacy queries the five-column schema for un-migrated databases.

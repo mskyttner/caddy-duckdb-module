@@ -318,6 +318,10 @@ func (h *GgsqlHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.sendError(w, "Access to internal auth tables is forbidden", http.StatusForbidden)
 		return
 	}
+	if containsConnectStatement(req.SQL) {
+		h.sendError(w, "CONNECT/DISCONNECT statements are forbidden", http.StatusForbidden)
+		return
+	}
 
 	opts := ggsqlRenderOptions{Width: req.Width, Height: req.Height, PNGWidth: req.PNGWidth, PNGHeight: req.PNGHeight}
 

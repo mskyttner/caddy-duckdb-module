@@ -164,12 +164,12 @@ func TestOpenAPIHandler_Spec_Tags(t *testing.T) {
 	if !ok {
 		t.Fatal("Expected 'tags' array in spec")
 	}
-	if len(tags) != 7 {
-		t.Errorf("Expected 7 tags, got %d", len(tags))
+	if len(tags) != 8 {
+		t.Errorf("Expected 8 tags, got %d", len(tags))
 	}
 
 	// Verify tag names
-	expectedTags := map[string]bool{"CRUD": false, "Query": false, "Macro": false, "View": false, "Schema": false, "OpenAPI": false}
+	expectedTags := map[string]bool{"CRUD": false, "Query": false, "Macro": false, "View": false, "Schema": false, "OpenAPI": false, "Admin": false}
 	for _, tag := range tags {
 		tagMap, ok := tag.(map[string]interface{})
 		if !ok {

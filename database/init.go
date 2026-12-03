@@ -23,7 +23,7 @@ func execInitFileStatements(execer driver.ExecerContext, path string) (int, erro
 	if err != nil {
 		return 0, fmt.Errorf("failed to read init file '%s': %w", path, err)
 	}
-	statements, err := parseSQL(string(content))
+	statements, err := ParseSQL(string(content))
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse init file '%s': %w", path, err)
 	}
@@ -70,7 +70,7 @@ func (m *Manager) loadInitFile(path string) (int, error) {
 		return 0, fmt.Errorf("failed to read init file '%s': %w", path, err)
 	}
 
-	statements, err := parseSQL(string(content))
+	statements, err := ParseSQL(string(content))
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse init file '%s': %w", path, err)
 	}
@@ -140,13 +140,13 @@ func expandEnv(stmt string) (string, error) {
 	return out, nil
 }
 
-// parseSQL parses SQL content into individual statements.
+// ParseSQL parses SQL content into individual statements.
 // It handles:
 // - Multiline statements
 // - Single-line comments (-- ...)
 // - Block comments (/* ... */)
 // - String literals with preserved semicolons
-func parseSQL(content string) ([]string, error) {
+func ParseSQL(content string) ([]string, error) {
 	var statements []string
 	var currentStmt strings.Builder
 

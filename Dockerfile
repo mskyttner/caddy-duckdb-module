@@ -40,8 +40,33 @@ COPY . .
 # -ldflags="-s -w" strips debug info and symbol table (~20% smaller)
 RUN CGO_ENABLED=1 go build -ldflags="-s -w" -o caddy ./cmd/caddy
 
+# auth-db: used by the entrypoint script below to seed a fresh auth
+# database on first start (see docker-entrypoint.sh).
+RUN CGO_ENABLED=1 go build -ldflags="-s -w" -o auth-db ./tools/auth-db-src
+
 # =============================================================================
-# Stage 2: Runtime
+# Stage 2: Hardcharger ADBC driver
+#
+# Optional pass-through to a remote Hardcharger/DuckDB server via
+# `ATTACH 'hardcharger://...' AS hc (TYPE adbc)` + `adbc_scan('hc', '...')`
+# in a deployment's init.sql -- see examples/compose.hardcharger.yaml.
+# The driver is published as the Python wheel `adbc-driver-hardcharger`
+# (a native .so plus a manifest generator); only the .so and a manifest
+# pointing at it are needed at runtime, so this stage never ships Python
+# into the final image. The manifest is written to the ADBC driver
+# manager's default per-user search path, $XDG_CONFIG_HOME/adbc/drivers
+# (no ADBC_DRIVER_PATH env var needed), so it is placed there directly
+# under the caddy user's home in the runtime stage below.
+# =============================================================================
+FROM docker.io/python:3.13-slim-bookworm AS adbc-hardcharger
+
+RUN pip install --no-cache-dir --target /tmp/pkg adbc-driver-hardcharger && \
+    mkdir -p /opt/adbc/lib /opt/adbc/manifest && \
+    cp /tmp/pkg/adbc_driver_hardcharger/libadbc_driver_hardcharger.so /opt/adbc/lib/ && \
+    PYTHONPATH=/tmp/pkg python3 -c "from adbc_driver_hardcharger import manifest as m; open('/opt/adbc/manifest/hardcharger.toml', 'w').write(m.render(library='/opt/adbc/lib/libadbc_driver_hardcharger.so'))"
+
+# =============================================================================
+# Stage 3: Runtime
 # =============================================================================
 FROM docker.io/debian:bookworm-slim
 
@@ -80,6 +105,12 @@ RUN cd /app/swagger-ui-dist && \
 
 # Copy binary from builder with correct ownership (avoids layer duplication)
 COPY --from=builder --chown=caddy:caddy /build/caddy .
+COPY --from=builder --chown=caddy:caddy /build/auth-db /usr/local/bin/auth-db
+
+# Entrypoint: seeds a fresh auth database on first start (see the script
+# itself for the exact guard -- never touches an existing auth.db).
+COPY --chown=caddy:caddy docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 
 # Copy Query UI
 COPY --chown=caddy:caddy assets/index.html /app/query-ui/index.html
@@ -130,8 +161,16 @@ RUN HOME=/home/caddy duckdb -c " \
     INSTALL http_client FROM query_farm; LOAD http_client FROM query_farm; \
     INSTALL textplot FROM query_farm; LOAD textplot FROM query_farm; \
     INSTALL markdown FROM community; LOAD markdown; \
+    INSTALL adbc_scanner FROM query_farm; LOAD adbc_scanner FROM query_farm; \
     " && \
     chown -R caddy:caddy /home/caddy/.duckdb
+
+# Hardcharger ADBC driver manifest + library, from the adbc-hardcharger stage
+# above. Lets a deployment's init.sql do
+# `ATTACH 'hardcharger://host:443' AS hc (TYPE adbc)` to pass through to a
+# remote Hardcharger server -- see examples/compose.hardcharger.yaml.
+COPY --from=adbc-hardcharger --chown=caddy:caddy /opt/adbc/lib /opt/adbc/lib
+COPY --from=adbc-hardcharger --chown=caddy:caddy /opt/adbc/manifest/hardcharger.toml /home/caddy/.config/adbc/drivers/hardcharger.toml
 
 # Copy embedded docs to /app/docs so they are accessible to DuckDB at runtime.
 # User init.sql files can use: read_markdown('/app/docs/duckdb-sql.md') etc.
@@ -152,5 +191,5 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 USER caddy
 
 # Default command
-ENTRYPOINT ["/app/caddy"]
+ENTRYPOINT ["/app/docker-entrypoint.sh", "/app/caddy"]
 CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

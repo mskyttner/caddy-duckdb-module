@@ -1,0 +1,79 @@
+# examples/compose.hardcharger.yaml — Hardcharger pass-through MCP server
+#
+# Exposes a remote Hardcharger/DuckDB server (e.g. db.swemetrics.se) through
+# this module's own MCP tools (query, list_tables, describe, ...), via the
+# adbc_scanner extension + Hardcharger ADBC driver baked into the image
+# (see Dockerfile) and the `hardcharger()` macro defined in init.hardcharger.sql.
+#
+# One-time setup (run from the repo root):
+#   mkdir -p examples/hardcharger-data && chmod 777 examples/hardcharger-data
+#   export HC_USER=...  HC_PASS=...   # a Hardcharger user with a password
+#                                      # (see https://db.swemetrics.se/ui/)
+#
+# No separate `auth-db init` step: the image's entrypoint seeds a fresh
+# auth database with a default admin role + API key on first start, since
+# examples/hardcharger-data/auth.db doesn't exist yet (see
+# docker-entrypoint.sh -- it never touches an existing auth.db, so this is
+# a no-op for a redeployed/already-initialized directory).
+#
+# Edit the host:port in init.hardcharger.sql before starting -- it is
+# deployment-specific, like the bind-mounted database paths in
+# examples/compose.yaml.
+#
+# Start / stop:
+#   podman-compose -f examples/compose.hardcharger.yaml up -d
+#   podman-compose -f examples/compose.hardcharger.yaml down
+#
+# Get the seeded admin API key (written inside the container, not
+# world-readable on the host -- see docker-entrypoint.sh):
+#   podman exec hardcharger-mcp cat /data/auth/admin-api-key.txt
+#
+# MCP endpoint: http://localhost:8098/duckdb/mcp
+#   Use X-API-Key: <your-key> header for authentication.
+#
+# From an LLM: FROM hardcharger('FROM openalex.works ORDER BY cited_by_count DESC LIMIT 100')
+
+services:
+  hardcharger-mcp:
+    image: ghcr.io/mskyttner/caddy-duckdb-module
+    container_name: hardcharger-mcp
+    ports:
+      - "8098:8080"
+    # Unlike every other example here, this deployment needs outbound DNS
+    # to reach a remote Hardcharger server (ATTACH at init time). If
+    # startup fails with "dial tcp: lookup ... connection refused/i/o
+    # timeout" against the compose bridge network's own resolver address
+    # (e.g. 10.89.x.x:53), that network has no DNS forwarder at all --
+    # broader than the documented internal:true/dnsname-plugin gap in
+    # feedback_podman_compose_gotchas.md, and a compose-level `dns:`
+    # override does not fix it (tested: podman's bridge-network resolver
+    # address still wins). Confirmed working instead: run the equivalent
+    # `podman run ...` directly (no podman-compose network involved) --
+    # see the project's own default podman networking, which resolves
+    # fine without this override.
+    volumes:
+      - ./Caddyfile.docker:/etc/caddy/Caddyfile:ro
+      - ./init.hardcharger.sql:/data/init.sql:ro
+      - ./hardcharger-data:/data/auth
+    environment:
+      - TZ=UTC
+      - "DUCKDB_DATABASE_PATH=:memory:"
+      - DUCKDB_AUTH_DATABASE_PATH=/data/auth/auth.db
+      - DUCKDB_INIT_FILE=/data/init.sql
+      - DUCKDB_ACCESS_MODE=read_write
+      - DUCKDB_QUERY_TIMEOUT=60s
+      - DUCKDB_THREADS=4
+      - DUCKDB_CORS_ORIGINS=*
+      # Hardcharger credentials -- a user with a password, never a browser
+      # SSO session (scripts/containers can't open a browser). Set these in
+      # the shell before `podman-compose up`, or in a .env file next to this
+      # compose file (keep that file out of git).
+      - HC_USER=${HC_USER}
+      - HC_PASS=${HC_PASS}
+    restart: unless-stopped
+    healthcheck:
+      test: "curl -fsS http://localhost:8080/duckdb/health"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
